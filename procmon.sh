@@ -130,6 +130,7 @@ ssh_run() {
   local OUT_FILE
   local ERR_FILE
   local SSH_EXIT
+  local ORIG_DISPLAY="${DISPLAY:-}"
 
   local SSH_OPTS=(
     -p "$PORT"
@@ -153,6 +154,7 @@ ssh_run() {
 
     export SSH_ASKPASS="$ASKPASS_TMP"
     export SSH_ASKPASS_REQUIRE="force"
+    export DISPLAY="${ORIG_DISPLAY:-:0}"
 
     if command -v setsid >/dev/null 2>&1; then
       setsid -w ssh \
@@ -174,6 +176,12 @@ ssh_run() {
       "${SSH_OPTS[@]}" \
       "${TARGET}" "bash -s -- --worker" "$@" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
     SSH_EXIT=$?
+  fi
+
+  if [ -n "$ORIG_DISPLAY" ]; then
+    export DISPLAY="$ORIG_DISPLAY"
+  else
+    unset DISPLAY
   fi
 
   SSH_OUTPUT=$(cat "$OUT_FILE")
