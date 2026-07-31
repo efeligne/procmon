@@ -12,6 +12,20 @@ NC=$'\033[0m'
 
 WORKER_MARKER="__procmond_worker__"
 
+COL_NAMES=(server process pids uptime state status command)
+
+col_meta() {
+  case "$1" in
+  server) echo "6|Server" ;;
+  process) echo "7|Process" ;;
+  pids) echo "4|PIDs" ;;
+  uptime) echo "6|Uptime" ;;
+  state) echo "5|State" ;;
+  status) echo "6|Status" ;;
+  command) echo "7|Command" ;;
+  esac
+}
+
 TMP_FILES_CLEANUP=()
 
 cleanup_tmp_files() {
@@ -22,6 +36,16 @@ cleanup_tmp_files() {
 }
 
 trap cleanup_tmp_files EXIT INT TERM
+
+read_list_file() {
+  local FILE="$1" line
+  local OUT=()
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" || "$line" =~ ^# ]] && continue
+    OUT+=("$line")
+  done <"$FILE"
+  echo "${OUT[@]}"
+}
 
 MAX_W=0
 
@@ -37,46 +61,48 @@ log_csv() {
   echo "\"$ESCAPED_TARGET\",\"$ESCAPED_NAME\",\"$PID\",\"$UPTIME\",\"$ESCAPED_STATE\",\"$STATUS\",\"$ESCAPED_CMD\"" >>"$REPORT_FILE"
 }
 
+get_process_state() {
+  local state
+
+  state=$(echo "$1" | cut -c1)
+
+  case "$state" in
+  R) echo "RUNNING" ;;
+  S) echo "INTERRUPTIBLE_SLEEP" ;;
+  D) echo "UNINTERRUPTIBLE_SLEEP" ;;
+  Z) echo "ZOMBIE_PROCESS" ;;
+  T) echo "STOPPED_BY_SIGNAL" ;;
+  t) echo "STOPPED_BY_DEBUGGER" ;;
+  X) echo "DEAD_PROCESS" ;;
+  I) echo "IDLE_KERNEL_THREAD" ;;
+  K) echo "WAKEKILL_PROCESS" ;;
+  W) echo "PAGING_MEMORY" ;;
+  P) echo "PARKED_KERNEL_THREAD" ;;
+  *) echo "UNKNOWN: '$1'" ;;
+  esac
+}
+
+etime_to_seconds() {
+  local t="$1"
+  local days=0
+
+  if [[ "$t" == *"-"* ]]; then
+    days=$(echo "$t" | cut -d'-' -f1)
+    t=$(echo "$t" | cut -d'-' -f2)
+  fi
+
+  echo "$t" | awk -F: -v d="$days" '
+  {
+      secs = 0
+      if (NF == 3) { secs = $1*3600 + $2*60 + $3 }
+      else if (NF == 2) { secs = $1*60 + $2 }
+      print secs + (d * 86400)
+  }'
+}
+
 get_meta() {
   local PROCESS_NAME="$1"
-  get_process_state() {
-    local state
-
-    state=$(echo "$1" | cut -c1)
-
-    case "$state" in
-    "R") echo "RUNNING" ;;
-    "S") echo "INTERRUPTIBLE_SLEEP" ;;
-    "D") echo "UNINTERRUPTIBLE_SLEEP" ;;
-    "Z") echo "ZOMBIE_PROCESS" ;;
-    "T") echo "STOPPED_BY_SIGNAL" ;;
-    "t") echo "STOPPED_BY_DEBUGGER" ;;
-    "X") echo "DEAD_PROCESS" ;;
-    "I") echo "IDLE_KERNEL_THREAD" ;;
-    "K") echo "WAKEKILL_PROCESS" ;;
-    "W") echo "PAGING_MEMORY" ;;
-    "P") echo "PARKED_KERNEL_THREAD" ;;
-    *) echo "UNKNOWN: '$1'" ;;
-    esac
-  }
-
-  etime_to_seconds() {
-    local t="$1"
-    local days=0
-
-    if [[ "$t" == *"-"* ]]; then
-      days=$(echo "$t" | cut -d'-' -f1)
-      t=$(echo "$t" | cut -d'-' -f2)
-    fi
-
-    echo "$t" | awk -F: -v d="$days" '
-    {
-        secs = 0
-        if (NF == 3) { secs = $1*3600 + $2*60 + $3 }
-        else if (NF == 2) { secs = $1*60 + $2 }
-        print secs + (d * 86400)
-    }'
-  }
+  local P PID FOUND CMD INFO RAW_UPTIME STATE_CODE UPTIME STATE EX
 
   if [ -z "${PROBE_PIDS_READY:-}" ]; then
     PROBE_PIDS=()
@@ -132,16 +158,17 @@ fi
 COLS=(server process pids uptime state status command)
 
 usage() {
-  echo "Usage: $0 [--cols server,process,pids,uptime,state,status,command] [--exclude server,process,...]" >&2
+  echo "Usage: $0 [--cols $(IFS=,; echo "${COL_NAMES[*]}")] [--exclude server,process,...]" >&2
 }
 
 normalize_col() {
+  local n
   case "$1" in
-  pid) echo "pids" ;;
-  cmd) echo "command" ;;
-  server | process | pids | uptime | state | status | command) echo "$1" ;;
-  *) echo "" ;;
+  pid) n="pids" ;;
+  cmd) n="command" ;;
+  *) n="$1" ;;
   esac
+  [[ " ${COL_NAMES[*]} " == *" $n "* ]] && echo "$n"
 }
 
 parse_cols() {
@@ -214,11 +241,7 @@ if [ ! -f "$PROCESSES_FILE" ]; then
   exit 1
 fi
 
-PROCESSES=()
-while IFS= read -r line || [[ -n "$line" ]]; do
-  [[ -z "$line" || "$line" =~ ^# ]] && continue
-  PROCESSES+=("$line")
-done <"$PROCESSES_FILE"
+PROCESSES=($(read_list_file "$PROCESSES_FILE"))
 
 if [ ${#PROCESSES[@]} -eq 0 ]; then
   echo "Error: no processes found in $PROCESSES_FILE"
@@ -248,6 +271,7 @@ ssh_run() {
   local ERR_FILE
   local SSH_EXIT
   local ORIG_DISPLAY="${DISPLAY:-}"
+  local SSH_CMD
 
   local SSH_OPTS=(
     -p "$PORT"
@@ -274,27 +298,22 @@ ssh_run() {
     export SSH_ASKPASS="$ASKPASS_TMP"
     export SSH_ASKPASS_REQUIRE="force"
     export DISPLAY="${ORIG_DISPLAY:-:0}"
-
-    if command -v setsid >/dev/null 2>&1; then
-      setsid -w ssh \
-        "${SSH_OPTS[@]}" \
-        "${TARGET}" "bash -s -- $WORKER_MARKER" "$@" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
-    else
-      ssh \
-        "${SSH_OPTS[@]}" \
-        "${TARGET}" "bash -s -- $WORKER_MARKER" "$@" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
-    fi
-    SSH_EXIT=$?
-
-    rm -f "$ASKPASS_TMP"
   else
     unset SSH_ASKPASS
     unset SSH_ASKPASS_REQUIRE
+  fi
 
-    ssh \
-      "${SSH_OPTS[@]}" \
-      "${TARGET}" "bash -s -- $WORKER_MARKER" "$@" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
-    SSH_EXIT=$?
+  if command -v setsid >/dev/null 2>&1; then
+    SSH_CMD=(setsid -w ssh "${SSH_OPTS[@]}" "${TARGET}" "bash -s -- $WORKER_MARKER" "$@")
+  else
+    SSH_CMD=(ssh "${SSH_OPTS[@]}" "${TARGET}" "bash -s -- $WORKER_MARKER" "$@")
+  fi
+
+  "${SSH_CMD[@]}" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
+  SSH_EXIT=$?
+
+  if [ -n "$PASSWORD" ]; then
+    rm -f "$ASKPASS_TMP"
   fi
 
   if [ -n "$ORIG_DISPLAY" ]; then
@@ -350,16 +369,16 @@ build_line() {
   echo "$line"
 }
 
+col_width() {
+  local m
+  m=$(col_meta "$1")
+  echo "${m%%|*}"
+}
+
 col_header() {
-  case "$1" in
-  server) echo "Server" ;;
-  process) echo "Process" ;;
-  pids) echo "PIDs" ;;
-  uptime) echo "Uptime" ;;
-  state) echo "State" ;;
-  status) echo "Status" ;;
-  command) echo "Command" ;;
-  esac
+  local m
+  m=$(col_meta "$1")
+  echo "${m#*|}"
 }
 
 col_value() {
@@ -432,6 +451,28 @@ err_col_value() {
   esac
 }
 
+table_line() {
+  build_line "$1" "$2" "$3" '─' "${colw[@]}"
+}
+
+col_total() {
+  local total=0 ci
+  for ci in "${!colw[@]}"; do
+    total=$((total + colw[$ci]))
+  done
+  total=$((total + 3 * ${#colw[@]} + 1))
+  [ "$total" -gt "$MAX_W" ] && MAX_W=$total
+}
+
+print_table_header() {
+  local cell header="│" ci
+  for ci in "${!COLS[@]}"; do
+    printf -v cell " %-*s " "${colw[$ci]}" "$(col_header "${COLS[$ci]}")"
+    header+="${cell}│"
+  done
+  printf "%s\n" "$header"
+}
+
 print_result() {
   local TARGET="$1"
   local OUTPUT="$2"
@@ -448,6 +489,7 @@ print_result() {
   fi
 
   local r_names=() r_pids=() r_uptimes=() r_states=() r_status=() r_cmds=()
+  local name pid uptime state cmd
   while IFS=: read -r name pid uptime state cmd; do
     [ -z "$name" ] && continue
     r_names+=("$name")
@@ -493,19 +535,10 @@ print_result() {
     fi
   done
 
-  local colw=()
-  local ci col v
+  local ci col v cell
+  colw=()
   for ci in "${!COLS[@]}"; do
-    col="${COLS[$ci]}"
-    case "$col" in
-    server) colw[$ci]=6 ;;
-    process) colw[$ci]=7 ;;
-    pids) colw[$ci]=4 ;;
-    uptime) colw[$ci]=6 ;;
-    state) colw[$ci]=5 ;;
-    status) colw[$ci]=6 ;;
-    command) colw[$ci]=7 ;;
-    esac
+    colw[$ci]=$(col_width "${COLS[$ci]}")
   done
 
   local first onepid oneupt onecmd
@@ -520,30 +553,15 @@ print_result() {
     done <<<"${g_entries[$i]}"
   done
 
-  local total=0
-  for ci in "${!COLS[@]}"; do
-    total=$((total + colw[$ci]))
-  done
-  total=$((total + 3 * ${#COLS[@]} + 1))
-  [ "$total" -gt "$MAX_W" ] && MAX_W=$total
+  col_total
 
-  local top mid bot
-  top=$(build_line '┌' '┬' '┐' '─' "${colw[@]}")
-  mid=$(build_line '├' '┼' '┤' '─' "${colw[@]}")
-  bot=$(build_line '└' '┴' '┘' '─' "${colw[@]}")
-
-  echo "$top"
-  local cell header="│"
-  for ci in "${!COLS[@]}"; do
-    printf -v cell " %-*s " "${colw[$ci]}" "$(col_header "${COLS[$ci]}")"
-    header+="${cell}│"
-  done
-  printf "%s\n" "$header"
-  echo "$mid"
+  echo "$(table_line '┌' '┬' '┐')"
+  print_table_header
+  echo "$(table_line '├' '┼' '┤')"
 
   local ngroup=0
   for i in "${!g_names[@]}"; do
-    [ "$ngroup" -gt 0 ] && echo "$mid"
+    [ "$ngroup" -gt 0 ] && echo "$(table_line '├' '┼' '┤')"
     local col="${g_colors[$i]}"
     local first=1
     while IFS=: read -r onepid oneupt onecmd; do
@@ -559,7 +577,7 @@ print_result() {
     ngroup=1
   done
 
-  echo "$bot"
+  echo "$(table_line '└' '┴' '┘')"
 
   for i in "${!r_names[@]}"; do
     if [ "${r_status[$i]}" = "NOT_RUNNING" ]; then
@@ -572,43 +590,20 @@ print_result() {
 
 print_error() {
   local TARGET="$1" ERR="$2"
-  local colw=()
-  local ci col v
+  local ci col v cell
+  colw=()
   for ci in "${!COLS[@]}"; do
     col="${COLS[$ci]}"
-    case "$col" in
-    server) colw[$ci]=6 ;;
-    process) colw[$ci]=7 ;;
-    pids) colw[$ci]=4 ;;
-    uptime) colw[$ci]=6 ;;
-    state) colw[$ci]=5 ;;
-    status) colw[$ci]=6 ;;
-    command) colw[$ci]=7 ;;
-    esac
+    colw[$ci]=$(col_width "$col")
     v=$(err_col_value "$col" "$TARGET" "$ERR")
     [ ${#v} -gt "${colw[$ci]}" ] && colw[$ci]=${#v}
   done
 
-  local total=0
-  for ci in "${!COLS[@]}"; do
-    total=$((total + colw[$ci]))
-  done
-  total=$((total + 3 * ${#COLS[@]} + 1))
-  [ "$total" -gt "$MAX_W" ] && MAX_W=$total
+  col_total
 
-  local top mid bot
-  top=$(build_line '┌' '┬' '┐' '─' "${colw[@]}")
-  mid=$(build_line '├' '┼' '┤' '─' "${colw[@]}")
-  bot=$(build_line '└' '┴' '┘' '─' "${colw[@]}")
-
-  echo "$top"
-  local cell header="│"
-  for ci in "${!COLS[@]}"; do
-    printf -v cell " %-*s " "${colw[$ci]}" "$(col_header "${COLS[$ci]}")"
-    header+="${cell}│"
-  done
-  printf "%s\n" "$header"
-  echo "$mid"
+  echo "$(table_line '┌' '┬' '┐')"
+  print_table_header
+  echo "$(table_line '├' '┼' '┤')"
 
   printf "│"
   for ci in "${!COLS[@]}"; do
@@ -617,7 +612,7 @@ print_error() {
   done
   echo ""
 
-  echo "$bot"
+  echo "$(table_line '└' '┴' '┘')"
 }
 
 process_target() {
@@ -661,17 +656,11 @@ process_target() {
 }
 
 run_main() {
-  TARGETS=()
   JOB_FILES=()
   JOB_WFILES=()
   JOBS=()
 
-  while IFS= read -r SSH_TARGET || [[ -n "$SSH_TARGET" ]]; do
-    if [[ -z "$SSH_TARGET" || "$SSH_TARGET" =~ ^# ]]; then
-      continue
-    fi
-    TARGETS+=("$SSH_TARGET")
-  done <"$SERVERS_FILE"
+  TARGETS=($(read_list_file "$SERVERS_FILE"))
 
   if [ -t 1 ] && [ ${#TARGETS[@]} -gt 0 ]; then
     printf 'Collecting from %d server(s)...\n' "${#TARGETS[@]}" >&2
