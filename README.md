@@ -3,7 +3,7 @@
 **procmon** — утилита для мониторинга процессов
 на локальной и удалённых машинах через SSH.
 
-<img width="810" height="1082" alt="photo_2026-07-31 00 50 37" src="https://github.com/user-attachments/assets/36b65ca0-1709-4fe3-a6cf-872ee19cef54" />
+<img width="969" height="949" alt="Screenshot 2026-07-31 at 15 44 26" src="https://github.com/user-attachments/assets/5585c18c-c17a-4df0-b661-f14b3c6e7b95" />
 
 
 ## Возможности
