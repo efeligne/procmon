@@ -4,3 +4,4 @@ sshd
 ruby
 python3
 dockerd
+gitlab-runner

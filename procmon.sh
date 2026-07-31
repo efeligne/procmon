@@ -63,7 +63,7 @@ get_meta() {
     }'
   }
 
-  if PID=$(pgrep -x "$PROCESS_NAME"); then
+  if PID=$(pgrep -f "$PROCESS_NAME"); then
     for P in $PID; do
       INFO=$(ps -p "$P" -o etime=,state= 2>/dev/null)
 
@@ -237,9 +237,9 @@ print_result() {
     return
   fi
 
-  local names=() d_pids=() d_uptimes=() d_states=() colors=()
+  local names=() d_pids=() d_uptimes=() d_states=() d_status=() colors=()
   local c_server=${#TARGET}
-  local c_name=7 c_pid=3 c_uptime=6 c_state=5
+  local c_name=7 c_pid=3 c_uptime=6 c_state=5 c_status=6
   [ "$c_server" -lt 6 ] && c_server=6
 
   while IFS=: read -r name pid uptime state; do
@@ -251,28 +251,32 @@ print_result() {
       d_pids+=("--")
       d_uptimes+=("--")
       d_states+=("NOT RUNNING")
+      d_status+=("NOT RUNNING")
       [ 10 -gt "$c_state" ] && c_state=10
+      [ 11 -gt "$c_status" ] && c_status=11
       colors+=("$RED")
     else
       d_pids+=("$pid")
       d_uptimes+=("${uptime}s")
       d_states+=("$state")
+      d_status+=("RUNNING")
       [ ${#pid} -gt "$c_pid" ] && c_pid=${#pid}
       local u=$((${#uptime} + 1))
       [ "$u" -gt "$c_uptime" ] && c_uptime="$u"
       [ ${#state} -gt "$c_state" ] && c_state=${#state}
+      [ 7 -gt "$c_status" ] && c_status=7
       colors+=("$(state_color "$state")")
     fi
   done <<<"$OUTPUT"
 
   local top mid bot
-  top=$(build_line '┌' '┬' '┐' '─' "$c_server" "$c_name" "$c_pid" "$c_uptime" "$c_state")
-  mid=$(build_line '├' '┼' '┤' '─' "$c_server" "$c_name" "$c_pid" "$c_uptime" "$c_state")
-  bot=$(build_line '└' '┴' '┘' '─' "$c_server" "$c_name" "$c_pid" "$c_uptime" "$c_state")
+  top=$(build_line '┌' '┬' '┐' '─' "$c_server" "$c_name" "$c_pid" "$c_uptime" "$c_state" "$c_status")
+  mid=$(build_line '├' '┼' '┤' '─' "$c_server" "$c_name" "$c_pid" "$c_uptime" "$c_state" "$c_status")
+  bot=$(build_line '└' '┴' '┘' '─' "$c_server" "$c_name" "$c_pid" "$c_uptime" "$c_state" "$c_status")
 
   echo "$top"
-  printf "│ %-*s │ %-*s │ %-*s │ %-*s │ %-*s │\n" \
-    "$c_server" "Server" "$c_name" "Process" "$c_pid" "PID" "$c_uptime" "Uptime" "$c_state" "State"
+  printf "│ %-*s │ %-*s │ %-*s │ %-*s │ %-*s │ %-*s │\n" \
+    "$c_server" "Server" "$c_name" "Process" "$c_pid" "PID" "$c_uptime" "Uptime" "$c_state" "State" "$c_status" "Status"
   echo "$mid"
 
   local i cell
@@ -287,6 +291,8 @@ print_result() {
     printf -v cell " %-*s " "$c_uptime" "${d_uptimes[$i]}"
     row+="${col}${cell}${NC}│"
     printf -v cell " %-*s " "$c_state" "${d_states[$i]}"
+    row+="${col}${cell}${NC}│"
+    printf -v cell " %-*s " "$c_status" "${d_status[$i]}"
     row+="${col}${cell}${NC}│"
     printf "%s\n" "$row"
     log_csv "$TARGET" "${names[$i]}" \
@@ -303,17 +309,18 @@ print_error() {
   local TARGET="$1" ERR="$2"
   local c_server=${#TARGET}
   [ "$c_server" -lt 6 ] && c_server=6
-  local c_name=7 c_pid=3 c_uptime=6 c_state=${#ERR}
+  local c_name=7 c_pid=3 c_uptime=6 c_state=5 c_status=${#ERR}
   [ "$c_state" -lt 5 ] && c_state=5
+  [ "$c_status" -lt 6 ] && c_status=6
 
   local top mid bot
-  top=$(build_line '┌' '┬' '┐' '─' "$c_server" "$c_name" "$c_pid" "$c_uptime" "$c_state")
-  mid=$(build_line '├' '┼' '┤' '─' "$c_server" "$c_name" "$c_pid" "$c_uptime" "$c_state")
-  bot=$(build_line '└' '┴' '┘' '─' "$c_server" "$c_name" "$c_pid" "$c_uptime" "$c_state")
+  top=$(build_line '┌' '┬' '┐' '─' "$c_server" "$c_name" "$c_pid" "$c_uptime" "$c_state" "$c_status")
+  mid=$(build_line '├' '┼' '┤' '─' "$c_server" "$c_name" "$c_pid" "$c_uptime" "$c_state" "$c_status")
+  bot=$(build_line '└' '┴' '┘' '─' "$c_server" "$c_name" "$c_pid" "$c_uptime" "$c_state" "$c_status")
 
   echo "$top"
-  printf "│ %-*s │ %-*s │ %-*s │ %-*s │ %-*s │\n" \
-    "$c_server" "Server" "$c_name" "Process" "$c_pid" "PID" "$c_uptime" "Uptime" "$c_state" "State"
+  printf "│ %-*s │ %-*s │ %-*s │ %-*s │ %-*s │ %-*s │\n" \
+    "$c_server" "Server" "$c_name" "Process" "$c_pid" "PID" "$c_uptime" "Uptime" "$c_state" "State" "$c_status" "Status"
   echo "$mid"
 
   local cell
@@ -326,7 +333,9 @@ print_error() {
   printf "${RED}%s${NC}│" "$cell"
   printf -v cell " %-*s " "$c_uptime" "--"
   printf "${RED}%s${NC}│" "$cell"
-  printf -v cell " %-*s " "$c_state" "$ERR"
+  printf -v cell " %-*s " "$c_state" "--"
+  printf "${RED}%s${NC}│" "$cell"
+  printf -v cell " %-*s " "$c_status" "$ERR"
   printf "${RED}%s${NC}│" "$cell"
   echo ""
 
