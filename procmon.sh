@@ -124,13 +124,15 @@ get_password() {
 
 ssh_run() {
   local TARGET="$1"
-  local PASSWORD="$2"
-  shift 2
+  local PORT="$2"
+  local PASSWORD="$3"
+  shift 3
   local OUT_FILE
   local ERR_FILE
   local SSH_EXIT
 
   local SSH_OPTS=(
+    -p "$PORT"
     -o StrictHostKeyChecking=no
     -o ConnectTimeout=5
     -o PasswordAuthentication=yes
@@ -152,9 +154,15 @@ ssh_run() {
     export SSH_ASKPASS="$ASKPASS_TMP"
     export SSH_ASKPASS_REQUIRE="force"
 
-    setsid -w ssh \
-      "${SSH_OPTS[@]}" \
-      "${TARGET}" "bash -s -- --worker" "$@" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
+    if command -v setsid >/dev/null 2>&1; then
+      setsid -w ssh \
+        "${SSH_OPTS[@]}" \
+        "${TARGET}" "bash -s -- --worker" "$@" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
+    else
+      ssh \
+        "${SSH_OPTS[@]}" \
+        "${TARGET}" "bash -s -- --worker" "$@" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
+    fi
     SSH_EXIT=$?
 
     rm -f "$ASKPASS_TMP"
@@ -339,8 +347,18 @@ while IFS= read -r SSH_TARGET || [[ -n "$SSH_TARGET" ]]; do
     print_result "$SSH_TARGET" "$OUTPUT"
   else
     HOST_ONLY="${SSH_TARGET##*@}"
+    PORT=22
+    if [[ "$HOST_ONLY" == *:* ]]; then
+      PORT="${HOST_ONLY##*:}"
+      HOST_ONLY="${HOST_ONLY%%:*}"
+    fi
+    if [[ "$SSH_TARGET" == *@* ]]; then
+      CONN_TARGET="${SSH_TARGET%@*}@${HOST_ONLY}"
+    else
+      CONN_TARGET="$HOST_ONLY"
+    fi
     PASSWORD=$(get_password "$HOST_ONLY")
-    ssh_run "$SSH_TARGET" "$PASSWORD" "${PROCESSES[@]}"
+    ssh_run "$CONN_TARGET" "$PORT" "$PASSWORD" "${PROCESSES[@]}"
 
     if [ -n "$SSH_ERROR_TYPE" ]; then
       case "$SSH_ERROR_TYPE" in
