@@ -10,6 +10,8 @@ RED=$'\033[0;31m'
 YELLOW=$'\033[0;33m'
 NC=$'\033[0m'
 
+WORKER_MARKER="__procmond_worker__"
+
 TMP_FILES_CLEANUP=()
 
 cleanup_tmp_files() {
@@ -78,6 +80,9 @@ get_meta() {
 
   if PID=$(pgrep -f "$PROCESS_NAME"); then
     for P in $PID; do
+      CMD=$(ps -p "$P" -o command= 2>/dev/null || ps -p "$P" -o args= 2>/dev/null)
+      [[ "$CMD" == *"$WORKER_MARKER"* ]] && continue
+
       INFO=$(ps -p "$P" -o etime=,state= 2>/dev/null)
 
       if [[ -z "$INFO" ]]; then
@@ -89,7 +94,6 @@ get_meta() {
 
       UPTIME=$(etime_to_seconds "$RAW_UPTIME")
       STATE=$(get_process_state "$STATE_CODE")
-      CMD=$(ps -p "$P" -o command= 2>/dev/null || ps -p "$P" -o args= 2>/dev/null)
 
       echo "$PROCESS_NAME:$P:$UPTIME:$STATE:$CMD"
     done
@@ -98,9 +102,13 @@ get_meta() {
   fi
 }
 
-if [ "$1" = "--worker" ]; then
+if [ "$1" = "--worker" ] || [ "$1" = "$WORKER_MARKER" ]; then
   shift
-  for PROC in "$@"; do
+  PROCS=("$@")
+  if [ -n "$PROCMON_PROCESSES" ]; then
+    read -ra PROCS <<<"$PROCMON_PROCESSES"
+  fi
+  for PROC in "${PROCS[@]}"; do
     get_meta "$PROC"
   done
   exit 0
@@ -253,13 +261,13 @@ ssh_run() {
     export DISPLAY="${ORIG_DISPLAY:-:0}"
 
     if command -v setsid >/dev/null 2>&1; then
-      setsid -w ssh \
+      PROCMON_PROCESSES="${PROCESSES[*]}" setsid -w ssh \
         "${SSH_OPTS[@]}" \
-        "${TARGET}" "bash -s -- --worker" "$@" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
+        "${TARGET}" "bash -s -- $WORKER_MARKER" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
     else
-      ssh \
+      PROCMON_PROCESSES="${PROCESSES[*]}" ssh \
         "${SSH_OPTS[@]}" \
-        "${TARGET}" "bash -s -- --worker" "$@" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
+        "${TARGET}" "bash -s -- $WORKER_MARKER" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
     fi
     SSH_EXIT=$?
 
@@ -268,9 +276,9 @@ ssh_run() {
     unset SSH_ASKPASS
     unset SSH_ASKPASS_REQUIRE
 
-    ssh \
+    PROCMON_PROCESSES="${PROCESSES[*]}" ssh \
       "${SSH_OPTS[@]}" \
-      "${TARGET}" "bash -s -- --worker" "$@" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
+      "${TARGET}" "bash -s -- $WORKER_MARKER" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
     SSH_EXIT=$?
   fi
 
