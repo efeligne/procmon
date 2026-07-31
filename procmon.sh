@@ -78,10 +78,28 @@ get_meta() {
     }'
   }
 
+  if [ -z "${PROBE_PIDS_READY:-}" ]; then
+    PROBE_PIDS=()
+    local p c
+    p=$(ps -p $$ -o ppid= 2>/dev/null | tr -d ' ')
+    while [ -n "$p" ] && [ "$p" -gt 1 ]; do
+      c=$(ps -p "$p" -o command= 2>/dev/null)
+      [[ "$c" != sshd:* || "$c" == *"[listener]"* || "$c" == *"-D"* ]] && break
+      PROBE_PIDS+=("$p")
+      p=$(ps -p "$p" -o ppid= 2>/dev/null | tr -d ' ')
+    done
+    PROBE_PIDS_READY=1
+  fi
+
   if PID=$(pgrep -f "$PROCESS_NAME"); then
+    FOUND=0
     for P in $PID; do
+      for EX in "${PROBE_PIDS[@]}"; do
+        [ "$P" = "$EX" ] && continue 2
+      done
       CMD=$(ps -p "$P" -o command= 2>/dev/null || ps -p "$P" -o args= 2>/dev/null)
       [[ "$CMD" == *"$WORKER_MARKER"* ]] && continue
+      FOUND=1
 
       INFO=$(ps -p "$P" -o etime=,state= 2>/dev/null)
 
@@ -97,6 +115,7 @@ get_meta() {
 
       echo "$PROCESS_NAME:$P:$UPTIME:$STATE:$CMD"
     done
+    [ "$FOUND" -eq 0 ] && echo "$PROCESS_NAME:NOT_RUNNING"
   else
     echo "$PROCESS_NAME:NOT_RUNNING"
   fi
@@ -104,11 +123,7 @@ get_meta() {
 
 if [ "$1" = "--worker" ] || [ "$1" = "$WORKER_MARKER" ]; then
   shift
-  PROCS=("$@")
-  if [ -n "$PROCMON_PROCESSES" ]; then
-    read -ra PROCS <<<"$PROCMON_PROCESSES"
-  fi
-  for PROC in "${PROCS[@]}"; do
+  for PROC in "$@"; do
     get_meta "$PROC"
   done
   exit 0
@@ -261,13 +276,13 @@ ssh_run() {
     export DISPLAY="${ORIG_DISPLAY:-:0}"
 
     if command -v setsid >/dev/null 2>&1; then
-      PROCMON_PROCESSES="${PROCESSES[*]}" setsid -w ssh \
+      setsid -w ssh \
         "${SSH_OPTS[@]}" \
-        "${TARGET}" "bash -s -- $WORKER_MARKER" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
+        "${TARGET}" "bash -s -- $WORKER_MARKER" "$@" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
     else
-      PROCMON_PROCESSES="${PROCESSES[*]}" ssh \
+      ssh \
         "${SSH_OPTS[@]}" \
-        "${TARGET}" "bash -s -- $WORKER_MARKER" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
+        "${TARGET}" "bash -s -- $WORKER_MARKER" "$@" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
     fi
     SSH_EXIT=$?
 
@@ -276,9 +291,9 @@ ssh_run() {
     unset SSH_ASKPASS
     unset SSH_ASKPASS_REQUIRE
 
-    PROCMON_PROCESSES="${PROCESSES[*]}" ssh \
+    ssh \
       "${SSH_OPTS[@]}" \
-      "${TARGET}" "bash -s -- $WORKER_MARKER" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
+      "${TARGET}" "bash -s -- $WORKER_MARKER" "$@" <"$0" >"$OUT_FILE" 2>"$ERR_FILE"
     SSH_EXIT=$?
   fi
 
